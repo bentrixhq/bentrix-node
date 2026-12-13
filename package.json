@@ -1,9 +1,20 @@
 {
   "name": "bentrix",
-  "version": "0.2.383",
+  "version": "0.3.906",
   "description": "The JavaScript client of Bentrix: every capability of a running Bentrix over its MCP endpoint (bentrix/mcp), and Bentrix's engine in your own Node.js process (bentrix).",
   "main": "index.js",
   "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./mcp": {
+      "types": "./mcp/index.d.ts",
+      "default": "./mcp/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "license": "MIT",
   "author": "Bentrix <dev@bentrix.net>",
   "homepage": "https://bentrix.net/en/docs/sdk/javascript/",

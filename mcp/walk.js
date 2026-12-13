@@ -28,7 +28,7 @@ function check(held, what) {
   }
   check(said.includes('no_such_tool'), `a refusal did not say its tool: ${said}`);
 
-  const made = await b.strategy.envMake({ bench, interval: 'H1', window: 8, episode: 'window', episode_bars: 12 });
+  const made = await b.strategy.envMake({ bench, interval: 'H1', window: 8, episode: 'window', episodeBars: 12 });
   const actions = [1, 1, 2, 0, 2, 2, 1, 0, 1, 2, 0, 1];
   const start = await b.strategy.envReset({ env: made.env, seed: 5 });
   check(start.obs.market.length === 8, 'the observation is not shaped as declared');

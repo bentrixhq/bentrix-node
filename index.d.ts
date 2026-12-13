@@ -42,5 +42,9 @@ export declare class TradingEnv {
 }
 
 export declare function makeTape(directory: string): [string, string];
+/** The engine in this process, opened: `open(workspace?, store?)` is `new Local(workspace, store)`. */
+export declare function open(workspace?: string, store?: string): Local;
+/** The client of a running Bentrix, from the one entry point (what `bentrix/mcp` exports, still there as an alias). */
+export { connect, Bentrix, ConnectOptions } from './mcp/index';
 export declare function intervalMs(label: string): number;
 export declare function build(): string;

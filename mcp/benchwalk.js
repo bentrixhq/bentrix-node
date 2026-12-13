@@ -35,8 +35,8 @@ function check(held, what) {
   check(group === 1, `a group's number: ${JSON.stringify(group)}`);
   seen.group = group;
   const closed = await bench.bars({ interval: 'H1', limit: 5 });
-  check(Array.isArray(closed) && closed.length === 1 && closed[0][0] === first.time, `the closed candles: ${JSON.stringify(closed)}`);
-  seen.bars = [closed[0][0]];
+  check(Array.isArray(closed) && closed.length === 1 && closed[0].time === first.time, `the closed candles: ${JSON.stringify(closed)}`);
+  seen.bars = [closed[0].time];
   const q = await bench.quote();
   check(q && q.ask > q.bid, `the quote: ${JSON.stringify(q)}`);
   const sl = Math.round(q.ask - 30.0);
@@ -56,11 +56,25 @@ function check(held, what) {
   check((await bench.closeAll()).ok, 'close_all');
   await bench.step({ interval: 'H1' });
   check((await bench.positions()).length === 0, 'a position stayed');
+  // A resting order, read typed, then cancelled: the book is empty again.
+  const placed = await bench.pending('buy_limit', Math.round(q.bid - 20), 0.1);
+  check(placed.ok, `the pending order: ${JSON.stringify(placed)}`);
+  const resting = await bench.orders();
+  check(resting.length === 1 && resting[0].kind === 'buy_limit' && resting[0].volume === 0.1 && resting[0].price === Math.round(q.bid - 20) && resting[0].ticket > 0, `the resting order: ${JSON.stringify(resting)}`);
+  check((await bench.cancel(resting[0])).ok && (await bench.orders()).length === 0, 'the order cancelled');
   const nothing = await bench.closeAll();
   check(nothing.ok && nothing.raw.closed === 0, `close_all with nothing open: ${JSON.stringify(nothing.raw)}`);
   const account = await bench.account();
   check(account.equity === account.balance && account.balance !== 10000.0, `the account: ${JSON.stringify(account)}`);
   const deals = await bench.deals();
+  // Every record kind read typed: no field the walk's own state fills is missing (absent reads as null, never 0).
+  const here = (v) => typeof v === 'number' && Number.isFinite(v);
+  check(['balance', 'equity', 'margin', 'free_margin'].every((k) => here(account[k])), `the account's numbers: ${JSON.stringify(account)}`);
+  check(deals.every((d) => here(d.ticket) && here(d.order) && here(d.position) && here(d.price) && here(d.volume) && here(d.time_ms) && here(d.profit) && here(d.commission) && here(d.swap) && typeof d.symbol === 'string' && d.symbol && typeof d.side === 'string' && typeof d.entry === 'string'), `the deals' fields: ${JSON.stringify(deals)}`);
+  const log = await bench.events();
+  check(log.length > 0 && log.every((e) => here(e.seq) && here(e.time_ms) && typeof e.type === 'string' && e.type), `the events' fields: ${JSON.stringify(log.slice(0, 2))}`);
+  check(here(position.ticket) && here(position.price_open) && here(position.price_current) && here(position.opened_ms) && here(position.commission) && here(position.swap) && here(position.profit) && position.symbol === 'XAUUSD', `the position's fields: ${JSON.stringify(position)}`);
+  check(here(q.bid) && here(q.ask) && here(q.digits) && here(q.at_ms) && here(first.volume) && here(first.open) && here(first.high) && here(first.low), `the quote's and the candle's fields: ${JSON.stringify([q, first])}`);
   const entries = deals.map((d) => d.entry);
   check(entries.filter((e) => e === 'in').length === 1 && entries.filter((e) => e === 'out').length === 2, `the deals: ${entries}`);
   const kept = await bench.keep('kept');

@@ -38,6 +38,11 @@ function ticketOf(t) {
   return t !== null && typeof t === 'object' ? t.ticket : t;
 }
 
+/** A candle from a row of bars_get: [time, open, high, low, close, volume]. */
+function candleOf(row) {
+  return { time: row[0], open: row[1], high: row[2], low: row[3], close: row[4], volume: row[5] };
+}
+
 function momentOf(t) {
   return t instanceof Date ? t.getTime() : t;
 }
@@ -267,7 +272,7 @@ class Bench {
     put(a, "symbol", await this._symbol(opts.symbol));
     const page = await this._c.call("bars_get", a);
     const rows = page.bars || [];
-    return page.last_forming && rows.length ? rows.slice(0, -1) : rows;
+    return (page.last_forming && rows.length ? rows.slice(0, -1) : rows).map(candleOf);
   }
 
   /** The book: positions, orders and the account. */

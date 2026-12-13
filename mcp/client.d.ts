@@ -1,4 +1,5 @@
 // The hand-written half of Bentrix's JavaScript client (client.js).
+/// <reference lib="esnext.disposable" />
 
 export declare const PROTOCOL_VERSION: '2026-07-28';
 /** The JSON-RPC code of a request Bentrix refused before doing anything with it; the client sends it again after the wait it names. */
@@ -26,6 +27,11 @@ export declare class PairingRefused extends BentrixError {}
 export declare class IncompatibleCatalogue extends BentrixError {}
 export declare class JobFailed extends BentrixError {}
 
+/** What every call takes after its arguments: an `AbortSignal` that cancels it. A cancelled call may have been carried out - it is never sent again; read the book before sending an order again. */
+export interface CallOptions {
+  signal?: AbortSignal;
+}
+
 export declare class Job<T> {
   readonly handle: string | null;
   status(): Promise<Record<string, any>>;
@@ -36,15 +42,19 @@ export declare class Job<T> {
 export declare class Client {
   readonly url: string;
   readonly catalogueVersion: string;
-  call(name: string, args?: Record<string, unknown>): Promise<any>;
-  callJob(name: string, args?: Record<string, unknown>): Promise<Job<any>>;
-  readResource(template: string, vars?: Record<string, unknown>): Promise<any>;
-  readPages(template: string, vars?: Record<string, unknown>): AsyncGenerator<any>;
-  watch(template: string, vars?: Record<string, unknown>, opts?: { after?: string; timeoutMs?: number }): AsyncGenerator<any>;
+  call(name: string, args?: Record<string, unknown>, opts?: CallOptions): Promise<any>;
+  callJob(name: string, args?: Record<string, unknown>, opts?: CallOptions): Promise<Job<any>>;
+  readResource(template: string, vars?: Record<string, unknown>, opts?: CallOptions): Promise<any>;
+  readPages(template: string, vars?: Record<string, unknown>, opts?: CallOptions): AsyncGenerator<any>;
+  watch(template: string, vars?: Record<string, unknown>, opts?: { after?: string; timeoutMs?: number; signal?: AbortSignal }): AsyncGenerator<any>;
   verifyCatalogue(): Promise<string>;
   close(): void;
+  /** `using client = await connect()`: closing is nothing to wait for. */
+  [Symbol.dispose](): void;
+  [Symbol.asyncDispose](): Promise<void>;
 }
 
 export declare function agentsDir(): string;
-export declare function discover(opts?: { agentsFolder?: string; name?: string }): Promise<{ url: string; token: string }>;
+export declare function currentAgentsDir(): string;
+export declare function discover(opts?: { agentsFolder?: string; name?: string; key?: string }): Promise<{ url: string; token: string }>;
 export declare function pair(url: string, secret: string, name: string): Promise<string>;

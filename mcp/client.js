@@ -18,6 +18,8 @@ const CLIENT_NAME = 'bentrix-node-sdk';
 const CLIENT_VERSION = '0.1.0';
 const ENDPOINT_FILE = 'endpoint.json';
 const SECRET_FILE = 'local.secret';
+/** A signed-in Bentrix keeps its endpoint and secret in the account's own folder and says where in this file, in the folder above. */
+const POINTER_FILE = 'agents-folder.json';
 // **Busy, try again**: the JSON-RPC code Bentrix answers when it refused a request BEFORE doing
 // anything with it — one program's 20 calls a second spent, too many connections or streams, a task
 // it could not read in time. Nothing ran, so the same request is sent again after the wait the
@@ -124,6 +126,43 @@ function expandTemplate(template, vars) {
 }
 
 /** A long operation: wait() answers its result once it completes (the person may act first). */
+/**
+ * **An argument object under the wire's names**: the generated methods take JavaScript's own camelCase keys (`expiresMs`), and the wire's are what is sent
+ * (`expires_ms`). The wire's own spelling is still accepted for one MINOR and warns once - a `DeprecationWarning` naming the new one.
+ */
+const warned = new Set();
+function rekey(args, table) {
+  if (args === null || args === undefined || typeof args !== 'object') return args;
+  const wire = new Set(Object.values(table));
+  const out = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (Object.prototype.hasOwnProperty.call(table, key)) {
+      out[table[key]] = value;
+    } else {
+      if (wire.has(key) && !warned.has(key)) {
+        warned.add(key);
+        const use = Object.keys(table).find((c) => table[c] === key);
+        process.emitWarning(`the argument '${key}' is deprecated: use '${use}'`, 'DeprecationWarning', 'BENTRIX_ARGUMENT_NAME');
+      }
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/** The call's own deadline, and the caller's signal when it gave one: whichever comes first ends the request (a cancelled call may have been carried out and is never sent again). */
+function withSignal(timeoutMs, signal) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  if (!signal) return deadline;
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([deadline, signal]);
+  const both = new AbortController();
+  for (const s of [deadline, signal]) {
+    if (s.aborted) both.abort(s.reason);
+    else s.addEventListener('abort', () => both.abort(s.reason), { once: true });
+  }
+  return both.signal;
+}
+
 class Job {
   constructor(client, handle, result) {
     this._c = client;
@@ -169,10 +208,10 @@ class Client {
   }
 
   // One request, sent again while Bentrix answers busy (BUSY): it ran nothing.
-  async _rpc(method, params, name, timeoutMs) {
+  async _rpc(method, params, name, timeoutMs, signal) {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this._rpcOnce(method, params, name, timeoutMs);
+        return await this._rpcOnce(method, params, name, timeoutMs, signal);
       } catch (e) {
         if (!(e instanceof RpcError) || e.code !== BUSY || attempt >= BUSY_RETRIES) throw e;
         await new Promise((r) => setTimeout(r, busyWaitMs(e.data)));
@@ -180,7 +219,7 @@ class Client {
     }
   }
 
-  async _rpcOnce(method, params, name, timeoutMs) {
+  async _rpcOnce(method, params, name, timeoutMs, signal) {
     const body = {
       jsonrpc: '2.0',
       id: ++this._id,
@@ -202,7 +241,7 @@ class Client {
       Authorization: `Bearer ${this._token}`,
     };
     if (name !== undefined) headers['Mcp-Name'] = headerValue(name);
-    const resp = await fetch(this.url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs || this._timeoutMs) });
+    const resp = await fetch(this.url, { method: 'POST', headers, body: JSON.stringify(body), signal: withSignal(timeoutMs || this._timeoutMs, signal) });
     const text = await resp.text();
     let message;
     if ((resp.headers.get('content-type') || '').startsWith('text/event-stream')) {
@@ -219,9 +258,9 @@ class Client {
   }
 
   /** A tool by its wire name; null and undefined arguments are left out. */
-  async call(name, args) {
+  async call(name, args, opts) {
     const a = plain(args);
-    const res = await this._rpc('tools/call', { name, arguments: a }, name, requestTimeoutMs(this._timeoutMs, a));
+    const res = await this._rpc('tools/call', { name, arguments: a }, name, requestTimeoutMs(this._timeoutMs, a), opts && opts.signal);
     if (res.resultType === 'input_required') throw new BentrixError(`${name} needs input this client cannot give; answer it in Bentrix's window`);
     const text = (res.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
     if (res.isError) throw new ToolError(name, text || 'the tool failed', (res._meta || {})['bentrix/machine']);
@@ -234,28 +273,28 @@ class Client {
   }
 
   /** A long operation: a Job whether the server answered at once or with a handle. */
-  async callJob(name, args) {
-    const raw = await this.call(name, args);
+  async callJob(name, args, opts) {
+    const raw = await this.call(name, args, opts);
     const keys = Object.keys(raw || {});
     return keys.length === 1 && keys[0] === 'job' && typeof raw.job === 'string' ? new Job(this, raw.job) : new Job(this, null, raw);
   }
 
-  async _readUri(uri) {
-    const res = await this._rpc('resources/read', { uri }, uri);
+  async _readUri(uri, signal) {
+    const res = await this._rpc('resources/read', { uri }, uri, undefined, signal);
     const contents = res.contents || [];
     if (!contents.length || typeof contents[0].text !== 'string') throw new BentrixError(`${uri} answered no text content`);
     return JSON.parse(contents[0].text);
   }
 
-  readResource(template, vars) {
-    return this._readUri(expandTemplate(template, vars));
+  readResource(template, vars, opts) {
+    return this._readUri(expandTemplate(template, vars), opts && opts.signal);
   }
 
   /** Every page of a cursor-paged resource: next is the URI of the following page. */
-  async *readPages(template, vars) {
+  async *readPages(template, vars, opts) {
     let uri = expandTemplate(template, vars);
     while (uri) {
-      const page = await this._readUri(uri);
+      const page = await this._readUri(uri, opts && opts.signal);
       yield page;
       uri = page.next;
     }
@@ -266,14 +305,14 @@ class Client {
    * or expired is asked again (five times, half a second apart); a page saying rewound ends the stream
    * with Rewound, carrying the cursor to read on from (the strict audit of 2026-11-04, S3/S4).
    */
-  async *watch(template, vars, { after, timeoutMs = 30000 } = {}) {
+  async *watch(template, vars, { after, timeoutMs = 30000, signal } = {}) {
     const uri = expandTemplate(template, vars);
     let cursor = after;
     for (;;) {
       let page;
       for (let attempt = 0; ; attempt++) {
         try {
-          page = await this.call('wait_for', { uri, timeout_ms: timeoutMs, after: cursor });
+          page = await this.call('wait_for', { uri, timeout_ms: timeoutMs, after: cursor }, { signal });
           break;
         } catch (e) {
           if (!(e instanceof ToolError) || !PASSING.includes(e.machine) || attempt >= PASSING_TRIES - 1) throw e;
@@ -298,6 +337,10 @@ class Client {
 
   close() {}
 }
+
+// `using client = await connect()` (Node 20+, TypeScript 5.2+): the client holds nothing that waits, so closing is nothing to await.
+if (typeof Symbol.dispose === 'symbol') Client.prototype[Symbol.dispose] = function dispose() { this.close(); };
+if (typeof Symbol.asyncDispose === 'symbol') Client.prototype[Symbol.asyncDispose] = async function asyncDispose() { this.close(); };
 
 /** The final response on a request-scoped event stream; notifications before it are ignored. */
 function readSse(text, id) {
@@ -325,6 +368,29 @@ function agentsDir() {
   if (process.env.LOCALAPPDATA) return path.join(process.env.LOCALAPPDATA, 'BENTRIX', 'agents');
   if (process.env.HOME) return path.join(process.env.HOME, '.local', 'share', 'bentrix', 'agents');
   return 'bentrix-agents';
+}
+
+/**
+ * The agents folder of the running application: the folder its pointer names, else agentsDir(). A signed-in Bentrix keeps
+ * endpoint.json and local.secret in the account's own folder and writes agents-folder.json {folder, pid} (no secret) at the
+ * well-known folder; the pointer is followed only while its process lives and the folder holds an endpoint file.
+ */
+function currentAgentsDir() {
+  const wellKnown = agentsDir();
+  try {
+    const doc = JSON.parse(fs.readFileSync(path.join(wellKnown, POINTER_FILE), 'utf8'));
+    if (typeof doc.folder === 'string' && doc.folder && Number.isInteger(doc.pid) && fs.statSync(path.join(doc.folder, ENDPOINT_FILE)).isFile()) {
+      try {
+        process.kill(doc.pid, 0);
+      } catch (e) {
+        if (e.code === 'ESRCH') return wellKnown;
+      }
+      return doc.folder;
+    }
+  } catch (_) {
+    /* no pointer, or one that does not read */
+  }
+  return wellKnown;
 }
 
 function readEndpoint(folder) {
@@ -380,15 +446,30 @@ async function pair(url, secret, name) {
   return doc.token;
 }
 
-/** Find the running application and get a token: { url, token }. */
-async function discover({ agentsFolder, name } = {}) {
-  const folder = agentsFolder || agentsDir();
+/** The key to present, if there is one: `key` if it is not blank, else BENTRIX_AGENT_KEY. A key is the bearer itself: nothing is paired and local.secret is not read. */
+function keyOf(key) {
+  const given = typeof key === 'string' ? key.trim() : '';
+  return given || (process.env.BENTRIX_AGENT_KEY || '').trim();
+}
+
+/** Whether a key is for an agent on another computer (`bxr_...`): the engine library carries it over the sealed link, and it is never presented as a bearer. */
+function isRemoteKey(key) {
+  return keyOf(key).startsWith('bxr_');
+}
+
+/** Find the running application and get a token: { url, token }. With a key (given, or BENTRIX_AGENT_KEY) the key is the token and nothing is paired; a key for another
+ * computer (`bxr_...`) goes through the engine library's link (`bx_link_open`), and the answer is the loopback door of that link. */
+async function discover({ agentsFolder, name, key } = {}) {
+  if (isRemoteKey(key)) return require('../index.js')._linkOpen(keyOf(key));
+  const folder = agentsFolder || currentAgentsDir();
   const { url } = readEndpoint(folder);
+  const presented = keyOf(key);
+  if (presented) return { url, token: presented };
   return { url, token: await pair(url, readSecret(folder), name || defaultName()) };
 }
 
 module.exports = {
-  Client, Job, plain, expandTemplate, agentsDir, readEndpoint, readSecret, pair, discover, defaultName,
+  Client, Job, plain, rekey, expandTemplate, agentsDir, currentAgentsDir, readEndpoint, readSecret, pair, discover, defaultName,
   BentrixError, RpcError, ToolError, Rewound, NotRunning, PairingRefused, IncompatibleCatalogue, JobFailed,
-  PROTOCOL_VERSION, ENDPOINT_FILE, SECRET_FILE, BUSY, BUSY_RETRIES, BUSY_WAIT_MAX_MS,
+  PROTOCOL_VERSION, ENDPOINT_FILE, SECRET_FILE, POINTER_FILE, BUSY, BUSY_RETRIES, BUSY_WAIT_MAX_MS,
 };

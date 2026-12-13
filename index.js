@@ -8,11 +8,16 @@
  * Pro), reached through its C functions (bentrix.h) with the FFI package koffi (`npm install koffi`) - the one thing
  * this half needs that Node does not carry. Where the library is looked for: the file BENTRIX_FFI names, libbentrix
  * in the folder BENTRIX_FFI_DIR names, on Windows Bentrix's own folder (%LOCALAPPDATA%\Programs\BENTRIX), the
- * system's library path. Nothing is loaded until a Local, makeTape, intervalMs or build is first used, so the MCP
- * client beside this file never needs either.
+ * system's library path. Nothing is loaded until a Local, makeTape, intervalMs or build is first used, so importing this
+ * package loads neither koffi nor libbentrix, and a local MCP connection needs neither. To connect with a key for another
+ * computer, install koffi and make libbentrix available at one of the locations above; the MCP client uses it to open the link.
  */
 const fs = require('fs');
 const path = require('path');
+
+// `const { connect, open } = require('bentrix')`: connect() talks to a running Bentrix over MCP;
+// open(workspace, store) starts an in-process engine session and needs koffi and libbentrix.
+const mcp = require('./mcp/index.js');
 
 const NAME = process.platform === 'win32' ? 'libbentrix.dll' : process.platform === 'darwin' ? 'libbentrix.dylib' : 'libbentrix.so';
 
@@ -81,6 +86,13 @@ function lib() {
     intervalMs: f('int64_t bx_interval_ms(const char *label)'),
     makeTape: f('int bx_make_tape(const char *directory, _Out_ void **workspace, _Out_ void **store)'),
   };
+  // An engine older than keys for another computer has no bx_link_open: _linkOpen() says so.
+  try {
+    engine.linkOpen = f('void *bx_link_open(const char *key, const char *host)');
+    engine.linkClose = f('int bx_link_close(uint64_t id)');
+  } catch (_) {
+    engine.linkOpen = null;
+  }
   return engine;
 }
 
@@ -242,10 +254,26 @@ class TradingEnv {
   }
 }
 
-module.exports = {
-  Local,
-  TradingEnv,
-  makeTape: (directory) => native.makeTape(directory),
-  intervalMs: (label) => native.intervalMs(label),
-  build: () => native.build(),
+// **One assignment a name**: an ES `import { makeTape } from 'bentrix'` reads a CommonJS module's names from its text, and a property whose value
+// is a function expression is not seen (the first version let an ES module import 2 of these 5 names). `test/typings.test.js` holds the lists equal.
+module.exports = { Local, TradingEnv };
+module.exports.makeTape = (directory) => native.makeTape(directory);
+module.exports.intervalMs = (label) => native.intervalMs(label);
+module.exports.build = () => native.build();
+/** The engine in this process, opened: `open(workspace?, store?)` is `new Local(workspace, store)`. */
+module.exports.open = (workspace, store) => new Local(workspace, store);
+/** Find the running Bentrix, pair and connect: the client of `bentrix/mcp`, from the one entry point. */
+module.exports.connect = mcp.connect;
+module.exports.Bentrix = mcp.Bentrix;
+
+const links = new Set();
+/** **The loopback door of an agent on another computer** (`bx_link_open`): `{ url, token }` for `key` (`bxr_...`), made by the engine library - the link is dialled at the first
+ * request, through BENTRIX_AGENT_HOST when it is set, else the relay. Used by `connect`; closed when the process ends. */
+module.exports._linkOpen = (key) => {
+  const e = lib();
+  if (!e.linkOpen) throw new Error("Bentrix's engine library does not hold keys for another computer: update Bentrix.");
+  const said = JSON.parse(text(e.linkOpen(key, null)));
+  if (!links.size) process.on('exit', () => links.forEach((id) => e.linkClose(id)));
+  links.add(said.id);
+  return { url: said.url, token: said.token };
 };
