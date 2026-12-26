@@ -165,10 +165,16 @@ const native = {
   },
 };
 
-/** Leave out what is null or undefined, so the tool's own default applies. */
+/**
+ * Leave out what is null or undefined, so the tool's own default applies. A figure that is not a number is refused: JSON.stringify writes NaN and
+ * an infinity as null, and an order whose stop came out NaN went out with no stop.
+ */
 function plain(args) {
   if (args === undefined || args === null) return undefined;
-  return JSON.stringify(args, (k, v) => (v === null || v === undefined ? undefined : v));
+  return JSON.stringify(args, (k, v) => {
+    if (typeof v === 'number' && !Number.isFinite(v)) throw new Error(`${k} is not a number (${v})`);
+    return v === null || v === undefined ? undefined : v;
+  });
 }
 
 class Local {

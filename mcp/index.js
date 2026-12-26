@@ -53,6 +53,7 @@ module.exports.defaultName = runtime.defaultName;
 module.exports.BentrixError = runtime.BentrixError;
 module.exports.RpcError = runtime.RpcError;
 module.exports.ToolError = runtime.ToolError;
+module.exports.CallTimeout = runtime.CallTimeout;
 module.exports.Rewound = runtime.Rewound;
 module.exports.NotRunning = runtime.NotRunning;
 module.exports.PairingRefused = runtime.PairingRefused;

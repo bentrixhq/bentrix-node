@@ -22,6 +22,8 @@ export declare class Rewound extends BentrixError {
   readonly uri: string;
   readonly cursor: string | null;
 }
+/** A call ran out of time (the client's `timeoutMs`, or a job's). It may have been carried out - it is never sent again; read the book before sending an order again. */
+export declare class CallTimeout extends BentrixError {}
 export declare class NotRunning extends BentrixError {}
 export declare class PairingRefused extends BentrixError {}
 export declare class IncompatibleCatalogue extends BentrixError {}

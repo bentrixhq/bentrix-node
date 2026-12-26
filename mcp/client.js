@@ -70,6 +70,16 @@ class Rewound extends BentrixError {
 const PASSING = ['busy', 'expired'];
 const PASSING_TRIES = 5;
 const PASSING_PAUSE_MS = 500;
+/**
+ * **A call ran out of time** (the client's timeout, or a job's allowance). The request may have left the socket, so it may have been carried
+ * out: an order may be in the book. It is never sent again - read the book before sending an order again.
+ */
+class CallTimeout extends BentrixError {
+  constructor(message) {
+    super(message);
+    this.name = 'TimeoutError';
+  }
+}
 class NotRunning extends BentrixError {}
 class PairingRefused extends BentrixError {}
 class IncompatibleCatalogue extends BentrixError {}
@@ -85,11 +95,21 @@ function requestTimeoutMs(base, args) {
   return typeof wait === 'number' ? Math.max(base, wait + LONG_POLL_MARGIN_MS) : base;
 }
 
-/** Leave out what is null or undefined, so the server's own default applies. */
+/**
+ * Leave out what is null or undefined, so the server's own default applies. A figure that is not a number is refused: JSON.stringify writes NaN and
+ * an infinity as null, and an order whose stop came out NaN went out with no stop.
+ */
 function plain(args) {
   const out = {};
-  for (const [k, v] of Object.entries(args || {})) if (v !== null && v !== undefined) out[k] = v;
+  for (const [k, v] of Object.entries(args || {})) if (v !== null && v !== undefined) out[k] = finite(k, v);
   return out;
+}
+
+/** `v`, every number in it a number. */
+function finite(k, v) {
+  if (typeof v === 'number' && !Number.isFinite(v)) throw new BentrixError(`${k} is not a number (${v})`);
+  if (v !== null && typeof v === 'object') for (const [n, x] of Object.entries(v)) finite(Array.isArray(v) ? `${k}[${n}]` : `${k}.${n}`, x);
+  return v;
 }
 
 /** A header value, or the standard Base64 sentinel when plain ASCII cannot carry it. */
@@ -185,7 +205,7 @@ class Job {
       const st = await this.status();
       if (st.status === 'completed') return st.result ?? {};
       if (st.status === 'failed' || st.status === 'cancelled') throw new JobFailed(`job ${this.handle} ${st.status}: ${st.message ?? ''}`);
-      if (deadline !== null && Date.now() >= deadline) throw new Error(`job ${this.handle} is still ${st.status}`);
+      if (deadline !== null && Date.now() >= deadline) throw new CallTimeout(`job ${this.handle} is still ${st.status}`);
       await new Promise((r) => setTimeout(r, pollMs));
     }
   }
@@ -241,8 +261,19 @@ class Client {
       Authorization: `Bearer ${this._token}`,
     };
     if (name !== undefined) headers['Mcp-Name'] = headerValue(name);
-    const resp = await fetch(this.url, { method: 'POST', headers, body: JSON.stringify(body), signal: withSignal(timeoutMs || this._timeoutMs, signal) });
-    const text = await resp.text();
+    const allowance = timeoutMs || this._timeoutMs;
+    let resp;
+    let text;
+    try {
+      resp = await fetch(this.url, { method: 'POST', headers, body: JSON.stringify(body), signal: withSignal(allowance, signal) });
+      text = await resp.text();
+    } catch (e) {
+      // The caller's own signal is the caller's to read; the deadline is said in words.
+      if (e && e.name === 'TimeoutError' && !(signal && signal.aborted)) {
+        throw new CallTimeout(`${name === undefined ? method : `${method} ${name}`} did not answer in ${allowance / 1000} s; it may have been carried out - read the book`);
+      }
+      throw e;
+    }
     let message;
     if ((resp.headers.get('content-type') || '').startsWith('text/event-stream')) {
       message = readSse(text, body.id);
@@ -306,6 +337,8 @@ class Client {
    * with Rewound, carrying the cursor to read on from (the strict audit of 2026-11-04, S3/S4).
    */
   async *watch(template, vars, { after, timeoutMs = 30000, signal } = {}) {
+    // The stream is read forever, so a wait that returns at once would ask the server again at once without end.
+    if (!(timeoutMs >= 1)) throw new RangeError("a stream's wait of zero would ask Bentrix again at once and never rest: give timeoutMs of at least 1");
     const uri = expandTemplate(template, vars);
     let cursor = after;
     for (;;) {
@@ -470,6 +503,6 @@ async function discover({ agentsFolder, name, key } = {}) {
 
 module.exports = {
   Client, Job, plain, rekey, expandTemplate, agentsDir, currentAgentsDir, readEndpoint, readSecret, pair, discover, defaultName,
-  BentrixError, RpcError, ToolError, Rewound, NotRunning, PairingRefused, IncompatibleCatalogue, JobFailed,
+  BentrixError, RpcError, ToolError, CallTimeout, Rewound, NotRunning, PairingRefused, IncompatibleCatalogue, JobFailed,
   PROTOCOL_VERSION, ENDPOINT_FILE, SECRET_FILE, POINTER_FILE, BUSY, BUSY_RETRIES, BUSY_WAIT_MAX_MS,
 };
